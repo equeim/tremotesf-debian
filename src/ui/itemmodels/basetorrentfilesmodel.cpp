@@ -4,12 +4,16 @@
 
 #include "basetorrentfilesmodel.h"
 
+#include <ranges>
+
 #include <QCoreApplication>
+#include <QHash>
 #include <QIcon>
+#include <QSet>
 
 #include "desktoputils.h"
-#include "itemlistupdater.h"
 #include "formatutils.h"
+#include "stdutils.h"
 
 namespace tremotesf {
     BaseTorrentFilesModel::BaseTorrentFilesModel(std::vector<Column>&& columns, QObject* parent)
@@ -21,8 +25,8 @@ namespace tremotesf {
         if (!index.isValid()) {
             return {};
         }
-        const TorrentFilesModelEntry* entry = static_cast<TorrentFilesModelEntry*>(index.internalPointer());
-        const Column column = mColumns.at(static_cast<size_t>(index.column()));
+        const auto* const entry = static_cast<TorrentFilesModelEntry*>(index.internalPointer());
+        const Column column = fromColumnNumber(index.column());
         switch (role) {
         case Qt::CheckStateRole:
             if (column == Column::Name) {
@@ -84,7 +88,7 @@ namespace tremotesf {
         if (!index.isValid()) {
             return {};
         }
-        if (static_cast<Column>(index.column()) == Column::Name) {
+        if (fromColumnNumber(index.column()) == Column::Name) {
             return QAbstractItemModel::flags(index) | Qt::ItemIsUserCheckable;
         }
         return QAbstractItemModel::flags(index);
@@ -94,7 +98,7 @@ namespace tremotesf {
         if (orientation != Qt::Horizontal || role != Qt::DisplayRole) {
             return {};
         }
-        switch (mColumns.at(static_cast<size_t>(section))) {
+        switch (fromColumnNumber(section)) {
         case Column::Name:
             //: Column title in torrent's file list
             return qApp->translate("tremotesf", "Name");
@@ -119,82 +123,204 @@ namespace tremotesf {
         if (!index.isValid()) {
             return false;
         }
-        if (static_cast<Column>(index.column()) == Column::Name && role == Qt::CheckStateRole) {
-            setFileWanted(index, (value.toInt() == Qt::Checked));
+        if (fromColumnNumber(index.column()) == Column::Name && role == Qt::CheckStateRole) {
+            setFilesWanted({index}, (value.toInt() == Qt::Checked));
             return true;
         }
         return false;
     }
 
     QModelIndex BaseTorrentFilesModel::index(int row, int column, const QModelIndex& parent) const {
-        const TorrentFilesModelDirectory* parentDirectory{};
-        if (parent.isValid()) {
-            parentDirectory = static_cast<TorrentFilesModelDirectory*>(parent.internalPointer());
-        } else if (mRootDirectory) {
-            parentDirectory = mRootDirectory.get();
-        } else {
+        if (!parent.isValid()) {
+            if (row == 0 && mRootEntry) {
+                return createIndex(0, column, mRootEntry.get());
+            }
             return {};
         }
-        return createIndex(row, column, parentDirectory->children().at(static_cast<size_t>(row)).get());
+        const auto* const parentEntry = static_cast<TorrentFilesModelEntry*>(parent.internalPointer());
+        if (!parentEntry->isDirectory()) {
+            return {};
+        }
+        return createIndex(row, column, &parentEntry->children().at(static_cast<size_t>(row)));
     }
 
     QModelIndex BaseTorrentFilesModel::parent(const QModelIndex& child) const {
         if (!child.isValid()) {
             return {};
         }
-        const auto* const parentDirectory =
+        const auto* const parentDirectoryEntry =
             static_cast<TorrentFilesModelEntry*>(child.internalPointer())->parentDirectory();
-        if (parentDirectory == mRootDirectory.get()) {
+        if (!parentDirectoryEntry) {
             return {};
         }
-        return createIndex(parentDirectory->row(), 0, parentDirectory);
+        return createIndex(parentDirectoryEntry->row(), 0, parentDirectoryEntry);
     }
 
     int BaseTorrentFilesModel::rowCount(const QModelIndex& parent) const {
         if (parent.isValid()) {
-            const TorrentFilesModelEntry* entry = static_cast<TorrentFilesModelDirectory*>(parent.internalPointer());
+            const auto* const entry = static_cast<TorrentFilesModelEntry*>(parent.internalPointer());
             if (entry->isDirectory()) {
-                return static_cast<int>(static_cast<const TorrentFilesModelDirectory*>(entry)->children().size());
+                return static_cast<int>(entry->children().size());
             }
-            return 0;
-        }
-        if (mRootDirectory) {
-            return static_cast<int>(mRootDirectory->children().size());
+        } else if (mRootEntry) {
+            return 1;
         }
         return 0;
     }
 
-    void BaseTorrentFilesModel::setFileWanted(const QModelIndex& index, bool wanted) {
-        if (index.isValid()) {
-            static_cast<TorrentFilesModelEntry*>(index.internalPointer())->setWanted(wanted);
-            updateDirectoryChildren();
-        }
-    }
+    namespace {
+        class DataChangedDispatcher final {
+        public:
+            struct ColumnAndRoles {
+                int column;
+                QList<int> roles;
+            };
 
-    void BaseTorrentFilesModel::setFilesWanted(const QModelIndexList& indexes, bool wanted) {
-        for (const QModelIndex& index : indexes) {
-            if (index.isValid()) {
-                static_cast<TorrentFilesModelEntry*>(index.internalPointer())->setWanted(wanted);
+            explicit DataChangedDispatcher(std::optional<ColumnAndRoles> columnAndRoles = std::nullopt)
+                : mColumnAndRoles(std::move(columnAndRoles)) {}
+
+            void add(const QModelIndex& parent, int row) {
+                // NOLINTNEXTLINE(clazy-detaching-member)
+                if (const auto found = mPendingSignals.find(parent); found != mPendingSignals.end()) {
+                    found->push_back(row);
+                } else {
+                    mPendingSignals.emplace(parent, std::vector{row});
+                }
+            }
+            void dispatchSignals(QAbstractItemModel& model) {
+                for (auto&& [parent, rows] : mPendingSignals.asKeyValueRange()) {
+                    if (rows.size() == 1) {
+                        const int row = rows.front();
+                        if (mColumnAndRoles.has_value()) {
+                            const auto index = model.index(row, static_cast<int>(mColumnAndRoles->column), parent);
+                            emit model.dataChanged(index, index, mColumnAndRoles->roles);
+                        } else {
+                            emit model.dataChanged(
+                                model.index(row, 0, parent),
+                                model.index(row, model.columnCount() - 1, parent)
+                            );
+                        }
+                        continue;
+                    }
+                    std::ranges::sort(rows);
+                    int firstRow = rows.front();
+                    int lastRow = firstRow;
+                    const auto emitForRange = [&] {
+                        if (mColumnAndRoles.has_value()) {
+                            emit model.dataChanged(
+                                model.index(firstRow, mColumnAndRoles->column, parent),
+                                model.index(lastRow, mColumnAndRoles->column, parent),
+                                mColumnAndRoles->roles
+                            );
+                        } else {
+                            emit model.dataChanged(
+                                model.index(firstRow, 0, parent),
+                                model.index(lastRow, model.columnCount() - 1, parent)
+                            );
+                        }
+                    };
+                    for (int row : rows | std::views::drop(1)) {
+                        if (row != (lastRow + 1)) {
+                            emitForRange();
+                            firstRow = row;
+                        }
+                        lastRow = row;
+                    }
+                    emitForRange();
+                }
+            }
+
+        private:
+            std::optional<ColumnAndRoles> mColumnAndRoles;
+            QHash<QModelIndex, std::vector<int>> mPendingSignals{};
+        };
+
+        void recalculateDirectoryAndItsParents(
+            TorrentFilesModelEntry* directory, QModelIndex index, DataChangedDispatcher& dispatcher
+        ) {
+            while (index.isValid()) {
+                if (!directory->recalculateFromChildren()) {
+                    break;
+                }
+                dispatcher.add(index.parent(), index.row());
+                directory = directory->parentDirectory();
+                index = index.parent();
             }
         }
-        updateDirectoryChildren();
-    }
 
-    void BaseTorrentFilesModel::setFilePriority(const QModelIndex& index, TorrentFilesModelEntry::Priority priority) {
-        if (index.isValid()) {
-            static_cast<TorrentFilesModelEntry*>(index.internalPointer())->setPriority(priority);
-            updateDirectoryChildren();
+        template<std::invocable<TorrentFilesModelEntry*> UpdateState>
+            requires std::same_as<std::invoke_result_t<UpdateState, TorrentFilesModelEntry*>, bool>
+        void updateDirectoryChildrenRecursively(
+            TorrentFilesModelEntry* directory,
+            const QModelIndex& directoryIndex,
+            UpdateState updateState,
+            BaseTorrentFilesModel& model,
+            DataChangedDispatcher& dispatcher
+        ) {
+            for (auto& entry : directory->children()) {
+                if (updateState(&entry)) {
+                    dispatcher.add(directoryIndex, entry.row());
+                }
+                if (entry.isDirectory()) {
+                    updateDirectoryChildrenRecursively(
+                        &entry,
+                        model.index(entry.row(), 0, directoryIndex),
+                        updateState,
+                        model,
+                        dispatcher
+                    );
+                }
+            }
         }
+
+        template<std::invocable<TorrentFilesModelEntry*> UpdateState>
+            requires std::same_as<std::invoke_result_t<UpdateState, TorrentFilesModelEntry*>, bool>
+        void setWantedOrPriority(
+            const QModelIndexList& indexes,
+            DataChangedDispatcher::ColumnAndRoles columnAndRoles,
+            UpdateState updateState,
+            BaseTorrentFilesModel& model
+        ) {
+            if (indexes.empty()) return;
+            if (!std::ranges::all_of(indexes, &QModelIndex::isValid)) return;
+
+            DataChangedDispatcher dispatcher(std::move(columnAndRoles));
+            QSet<std::pair<TorrentFilesModelEntry*, QModelIndex>> parentDirectoriesToRecalculate{};
+
+            for (const auto& index : indexes) {
+                auto* const entry = static_cast<TorrentFilesModelEntry*>(index.internalPointer());
+                if (updateState(entry)) {
+                    dispatcher.add(index.parent(), index.row());
+                    if (entry->isDirectory()) {
+                        updateDirectoryChildrenRecursively(entry, index, updateState, model, dispatcher);
+                    }
+                    parentDirectoriesToRecalculate.insert({entry->parentDirectory(), index.parent()});
+                }
+            }
+
+            for (const auto& [directory, index] : parentDirectoriesToRecalculate) {
+                recalculateDirectoryAndItsParents(directory, index, dispatcher);
+            }
+            dispatcher.dispatchSignals(model);
+        }
+    }
+    void BaseTorrentFilesModel::setFilesWanted(const QModelIndexList& indexes, bool wanted) {
+        setWantedOrPriority(
+            indexes,
+            {.column = columnNumber(Column::Name), .roles = {Qt::CheckStateRole}},
+            [&](TorrentFilesModelEntry* entry) { return entry->setWanted(wanted); },
+            *this
+        );
     }
 
     void
     BaseTorrentFilesModel::setFilesPriority(const QModelIndexList& indexes, TorrentFilesModelEntry::Priority priority) {
-        for (const QModelIndex& index : indexes) {
-            if (index.isValid()) {
-                static_cast<TorrentFilesModelEntry*>(index.internalPointer())->setPriority(priority);
-            }
-        }
-        updateDirectoryChildren();
+        setWantedOrPriority(
+            indexes,
+            {.column = columnNumber(Column::Priority), .roles = {Qt::DisplayRole, SortRole}},
+            [&](TorrentFilesModelEntry* entry) { return entry->setPriority(priority); },
+            *this
+        );
     }
 
     void BaseTorrentFilesModel::fileRenamed(TorrentFilesModelEntry* entry, const QString& newName) {
@@ -202,33 +328,37 @@ namespace tremotesf {
         emit dataChanged(createIndex(entry->row(), 0, entry), createIndex(entry->row(), columnCount() - 1, entry));
     }
 
-    void BaseTorrentFilesModel::updateDirectoryChildren(const QModelIndex& parent) {
-        const TorrentFilesModelDirectory* directory{};
-        if (parent.isValid()) {
-            directory = static_cast<const TorrentFilesModelDirectory*>(parent.internalPointer());
-        } else if (mRootDirectory) {
-            directory = mRootDirectory.get();
-        } else {
-            return;
-        }
+    int BaseTorrentFilesModel::columnNumber(Column column) const {
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
+        return indexOfCasted<int>(mColumns, column).value();
+    }
 
-        auto changedBatchProcessor = ItemBatchProcessor([&](size_t first, size_t last) {
-            emit dataChanged(
-                index(static_cast<int>(first), 0, parent),
-                index(static_cast<int>(last) - 1, columnCount() - 1, parent)
-            );
-        });
+    BaseTorrentFilesModel::Column BaseTorrentFilesModel::fromColumnNumber(int column) const {
+        return mColumns.at(static_cast<size_t>(column));
+    }
 
-        for (auto& child : directory->children()) {
-            if (child->isChanged()) {
-                changedBatchProcessor.nextIndex(static_cast<size_t>(child->row()));
-                if (child->isDirectory()) {
-                    updateDirectoryChildren(index(child->row(), 0, parent));
-                } else {
-                    static_cast<TorrentFilesModelFile*>(child.get())->setChanged(false);
+    void BaseTorrentFilesModel::updateFiles(
+        std::span<const int> changedFiles, std::function<void(size_t, TorrentFilesModelEntry*)>&& updateFile
+    ) {
+        if (changedFiles.empty()) return;
+
+        DataChangedDispatcher dispatcher{};
+
+        for (int index : changedFiles) {
+            const auto sIndex = static_cast<size_t>(index);
+            auto* const file = mFiles.at(sIndex);
+            updateFile(sIndex, file);
+            auto* const parent = file->parentDirectory();
+            const auto parentIndex = [&] {
+                if (!parent) {
+                    return QModelIndex{};
                 }
-            }
+                return createIndex(parent->row(), 0, parent);
+            }();
+            dispatcher.add(parentIndex, file->row());
+            recalculateDirectoryAndItsParents(parent, parentIndex, dispatcher);
         }
-        changedBatchProcessor.commitIfNeeded();
+
+        dispatcher.dispatchSignals(*this);
     }
 }

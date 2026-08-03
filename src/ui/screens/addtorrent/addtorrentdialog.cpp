@@ -89,7 +89,7 @@ namespace tremotesf {
           mFilesModel(isAddingFile() ? new LocalTorrentFilesModel(this) : nullptr) {
         setupUi();
 
-        QSize size(448, 0);
+        QSize size(512, 0);
         if (isAddingFile()) {
             size.setHeight(512);
         }
@@ -297,7 +297,7 @@ namespace tremotesf {
         if (enabled) {
             // Update parameters which initial values depend on server state
             const auto parameters = getAddTorrentParameters(mRpc);
-            mAddTorrentParametersWidgets.downloadDirectoryWidget->updatePath(parameters.downloadDirectory);
+            mAddTorrentParametersWidgets.downloadDirectoryWidget->resetPath(parameters.downloadDirectory);
             mAddTorrentParametersWidgets.startTorrentCheckBox->setChecked(parameters.startAfterAdding);
         }
 
@@ -420,7 +420,7 @@ namespace tremotesf {
                 info().log("Parsed, result = {}", magnetLink);
                 auto* const torrent = mRpc->torrentByHash(magnetLink.infoHashV1);
                 if (torrent) {
-                    askForMergingTrackers(torrent, std::move(magnetLink.trackers), parentWidget());
+                    createAskForMergingTrackersDialog(torrent, std::move(magnetLink.trackers), parentWidget())->show();
                     return true;
                 }
             } catch (const std::runtime_error& e) {
@@ -438,7 +438,7 @@ namespace tremotesf {
         auto& [infoHashV1, trackers] = *mTorrentFileInfoHashAndTrackers;
         auto* const torrent = mRpc->torrentByHash(infoHashV1);
         if (torrent) {
-            askForMergingTrackers(torrent, std::move(trackers), parentWidget());
+            createAskForMergingTrackersDialog(torrent, std::move(trackers), parentWidget())->show();
             return true;
         }
         return false;
@@ -464,7 +464,7 @@ namespace tremotesf {
 
     void AddTorrentDialog::AddTorrentParametersWidgets::reset(Rpc* rpc) const {
         const auto initialParameters = getInitialAddTorrentParameters(rpc);
-        downloadDirectoryWidget->updatePath(initialParameters.downloadDirectory);
+        downloadDirectoryWidget->resetPath(initialParameters.downloadDirectory);
         priorityComboBox->setCurrentIndex(
             // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
             indexOfCasted<int>(priorityComboBoxItems, initialParameters.priority).value()

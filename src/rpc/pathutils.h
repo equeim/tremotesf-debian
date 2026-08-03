@@ -5,12 +5,13 @@
 #ifndef TREMOTESF_RPC_PATHUTILS_H
 #define TREMOTESF_RPC_PATHUTILS_H
 
+#include <optional>
 #include <QString>
-
-#include "target_os.h"
+#include <QUrl>
 
 namespace tremotesf {
     bool isAbsoluteWindowsDOSFilePath(QStringView path);
+    std::optional<QUrl> parsePathAsUrl(const QString& path);
 
     /**
      * We need to pass PathOs explicitly because we can't determing whether given path is Unix or Windows path from its string alone:
@@ -20,9 +21,8 @@ namespace tremotesf {
 
     enum class PathOs { Unix, Windows };
 
-    constexpr inline PathOs localPathOs = targetOs == TargetOs::Windows ? PathOs::Windows : PathOs::Unix;
-
     QString normalizePath(const QString& path, PathOs pathOs);
+    QString normalizeLocalPathOrNetworkShareUrl(const QString& path);
     QString toNativeSeparators(const QString& path, PathOs pathOs);
     QString lastPathSegment(const QString& path);
 }

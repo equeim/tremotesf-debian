@@ -12,39 +12,19 @@
 #include "rpc/torrent.h"
 #include "rpc/serversettings.h"
 #include "rpc/rpc.h"
+#include "ui/itemmodels/torrentfilestreebuilder.h"
 
 using namespace Qt::StringLiterals;
 
 namespace tremotesf {
     namespace {
-        void updateFile(TorrentFilesModelFile* treeFile, const TorrentFile& file) {
-            treeFile->setChanged(false);
-            treeFile->setCompletedSize(file.completedSize);
-            treeFile->setWanted(file.wanted);
-            treeFile->setPriority(TorrentFilesModelEntry::fromFilePriority(file.priority));
-        }
-
-        std::vector<int> idsFromIndex(const QModelIndex& index) {
-            auto entry = static_cast<TorrentFilesModelEntry*>(index.internalPointer());
-            if (entry->isDirectory()) {
-                return static_cast<TorrentFilesModelDirectory*>(entry)->childrenIds();
-            }
-            return {static_cast<TorrentFilesModelFile*>(entry)->id()};
-        }
-
         std::vector<int> idsFromIndexes(const QList<QModelIndex>& indexes) {
             std::vector<int> ids{};
             // at least indexes.size(), but may be more
             ids.reserve(static_cast<size_t>(indexes.size()));
             for (const QModelIndex& index : indexes) {
                 auto entry = static_cast<TorrentFilesModelEntry*>(index.internalPointer());
-                if (entry->isDirectory()) {
-                    const auto childrenIds = static_cast<TorrentFilesModelDirectory*>(entry)->childrenIds();
-                    ids.reserve(ids.size() + childrenIds.size());
-                    ids.insert(ids.end(), childrenIds.begin(), childrenIds.end());
-                } else {
-                    ids.push_back(static_cast<TorrentFilesModelFile*>(entry)->id());
-                }
+                entry->getFileIds(ids);
             }
             std::ranges::sort(ids);
             const auto toErase = std::ranges::unique(ids);
@@ -52,42 +32,21 @@ namespace tremotesf {
             return ids;
         }
 
-        std::pair<std::shared_ptr<TorrentFilesModelDirectory>, std::vector<TorrentFilesModelFile*>>
+        std::pair<std::unique_ptr<TorrentFilesModelEntry>, std::vector<TorrentFilesModelEntry*>>
         doCreateTree(const std::vector<TorrentFile>& files) {
-            auto rootDirectory = std::make_shared<TorrentFilesModelDirectory>();
-            std::vector<TorrentFilesModelFile*> treeFiles;
-            treeFiles.reserve(files.size());
-
-            for (size_t fileIndex = 0, filesCount = files.size(); fileIndex < filesCount; ++fileIndex) {
-                const TorrentFile& file = files[fileIndex];
-
-                TorrentFilesModelDirectory* currentDirectory = rootDirectory.get();
-
-                const std::vector<QString> parts(file.path);
-
-                for (size_t partIndex = 0, partsCount = parts.size(), lastPartIndex = partsCount - 1;
-                     partIndex < partsCount;
-                     ++partIndex) {
-                    const QString& part = parts[partIndex];
-
-                    if (partIndex == lastPartIndex) {
-                        auto* childFile = currentDirectory->addFile(static_cast<int>(fileIndex), part, file.size);
-                        updateFile(childFile, file);
-                        childFile->setChanged(false);
-                        treeFiles.push_back(childFile);
-                    } else {
-                        const auto& childrenHash = currentDirectory->childrenHash();
-                        const auto found = childrenHash.find(part);
-                        if (found != childrenHash.end()) {
-                            currentDirectory = static_cast<TorrentFilesModelDirectory*>(found->second);
-                        } else {
-                            currentDirectory = currentDirectory->addDirectory(part);
-                        }
-                    }
-                }
+            TorrentFilesTreeBuilder builder(files.size());
+            for (const TorrentFile& file : files) {
+                builder.addFile(
+                    file.pathParts(),
+                    true,
+                    file.size,
+                    file.completedSize,
+                    file.wanted,
+                    TorrentFilesModelEntry::fromFilePriority(file.priority)
+                );
             }
-
-            return {std::move(rootDirectory), std::move(treeFiles)};
+            builder.calculateDirectoriesRecursively();
+            return {std::move(builder.rootEntry), std::move(builder.files)};
         }
     }
 
@@ -131,19 +90,9 @@ namespace tremotesf {
 
     void TorrentFilesModel::setRpc(Rpc* rpc) { mRpc = rpc; }
 
-    void TorrentFilesModel::setFileWanted(const QModelIndex& index, bool wanted) {
-        BaseTorrentFilesModel::setFileWanted(index, wanted);
-        mTorrent->setFilesWanted(idsFromIndex(index), wanted);
-    }
-
     void TorrentFilesModel::setFilesWanted(const QModelIndexList& indexes, bool wanted) {
         BaseTorrentFilesModel::setFilesWanted(indexes, wanted);
         mTorrent->setFilesWanted(idsFromIndexes(indexes), wanted);
-    }
-
-    void TorrentFilesModel::setFilePriority(const QModelIndex& index, TorrentFilesModelEntry::Priority priority) {
-        BaseTorrentFilesModel::setFilePriority(index, priority);
-        mTorrent->setFilesPriority(idsFromIndex(index), TorrentFilesModelEntry::toFilePriority(priority));
     }
 
     void
@@ -157,13 +106,17 @@ namespace tremotesf {
     }
 
     void TorrentFilesModel::fileRenamed(const QString& path, const QString& newName) {
-        if (!mLoaded || !mRootDirectory) {
+        if (!mLoaded || !mRootEntry) {
             return;
         }
-        TorrentFilesModelEntry* entry = mRootDirectory.get();
+        TorrentFilesModelEntry* entry = mRootEntry.get();
         const auto parts = path.split('/', Qt::SkipEmptyParts);
         for (const QString& part : parts) {
-            entry = static_cast<const TorrentFilesModelDirectory*>(entry)->childrenHash().at(part);
+            if (!entry->isDirectory()) return;
+            auto& children = static_cast<TorrentFilesModelEntry*>(entry)->children();
+            const auto found = std::ranges::find(children, part, &TorrentFilesModelEntry::name);
+            if (found == children.end()) return;
+            entry = &*found;
         }
         BaseTorrentFilesModel::fileRenamed(entry, newName);
     }
@@ -204,12 +157,12 @@ namespace tremotesf {
         mCreatingTree = true;
         beginResetModel();
 
-        auto [rootDirectory, files] = co_await runOnThreadPool(
+        auto [rootEntry, files] = co_await runOnThreadPool(
             [](const std::vector<TorrentFile>& files) { return doCreateTree(files); },
             mTorrent->files()
         );
 
-        mRootDirectory = std::move(rootDirectory);
+        mRootEntry = std::move(rootEntry);
         endResetModel();
 
         mFiles = std::move(files);
@@ -221,7 +174,7 @@ namespace tremotesf {
     void TorrentFilesModel::resetTree() {
         if (mLoaded) {
             beginResetModel();
-            mRootDirectory.reset();
+            mRootEntry.reset();
             endResetModel();
             mFiles.clear();
             setLoaded(false);
@@ -229,29 +182,11 @@ namespace tremotesf {
     }
 
     void TorrentFilesModel::updateTree(std::span<const int> changed) {
-        if (!changed.empty()) {
-            const auto& torrentFiles = mTorrent->files();
-
-            auto changedIter(changed.begin());
-            int changedIndex = *changedIter;
-            const auto changedEnd(changed.end());
-
-            for (int i = 0, max = static_cast<int>(mFiles.size()); i < max; ++i) {
-                const auto& file = mFiles[static_cast<size_t>(i)];
-                if (i == changedIndex) {
-                    updateFile(file, torrentFiles.at(static_cast<size_t>(changedIndex)));
-                    ++changedIter;
-                    if (changedIter == changedEnd) {
-                        changedIndex = -1;
-                    } else {
-                        changedIndex = *changedIter;
-                    }
-                } else {
-                    file->setChanged(false);
-                }
-            }
-            updateDirectoryChildren();
-        }
+        const auto& jsons = mTorrent->files();
+        updateFiles(changed, [&](size_t i, TorrentFilesModelEntry* file) {
+            const auto& json = jsons.at(i);
+            file->update(json.wanted, TorrentFilesModelEntry::fromFilePriority(json.priority), json.completedSize);
+        });
     }
 
     void TorrentFilesModel::setLoaded(bool loaded) { mLoaded = loaded; }

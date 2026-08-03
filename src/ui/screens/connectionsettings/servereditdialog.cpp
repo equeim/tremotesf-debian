@@ -574,9 +574,10 @@ namespace tremotesf {
             this
         );
         QObject::connect(addDirectoriesButton, &QPushButton::clicked, this, [=, this] {
-            const QString directory(QFileDialog::getExistingDirectory(this));
-            if (!directory.isEmpty()) {
-                mMountedDirectoriesWidget->addRow(directory, QString());
+            const QUrl directory = QFileDialog::getExistingDirectoryUrl(this);
+            const auto normalized = normalizeLocalPathOrNetworkShareUrl(directory.toString());
+            if (!normalized.isEmpty()) {
+                mMountedDirectoriesWidget->addRow(normalized, QString());
             }
         });
         mountedDirectoriesLayout->addWidget(addDirectoriesButton, 1, 0);
@@ -623,7 +624,7 @@ namespace tremotesf {
         for (int i = 0, max = mMountedDirectoriesWidget->rowCount(); i < max; ++i) {
             const auto localItem = mMountedDirectoriesWidget->item(i, 0);
             const QString localDirectory =
-                localItem ? normalizePath(localItem->text().trimmed(), localPathOs) : QString{};
+                localItem ? normalizeLocalPathOrNetworkShareUrl(localItem->text().trimmed()) : QString{};
             const auto remoteItem = mMountedDirectoriesWidget->item(i, 1);
             const QString remoteDirectory = remoteItem ? remoteItem->text().trimmed() : QString{};
             if (!localDirectory.isEmpty() && !remoteDirectory.isEmpty()) {

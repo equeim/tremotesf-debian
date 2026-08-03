@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.10.1] - 2026-07-28
+### Fixed
+- Crash on startup on Windows
+- Missing icon for clearing search field on Windows and macOS
+
+### Changed
+- Flatpak KDE SDK updated to 6.11
+
+## [2.10.0] - 2026-07-20
+### Added
+- Status bar displays free space in the download directory (thanks @keizie)
+- Priority column in torrents list now shows colored icon (thanks @keizie)
+- Support for mapping remote directories to network share URLs like `smb://` (thanks @Manriel). *May not work correctly in Flatpak*.
+
+### Changed
+- Improved performance and memory usage when dealing with torrents with large amounts of files
+- Minimum CMake version is 3.31
+
+### Fixed
+- Label/directory/tracker filter lists in the sidebar now use natural sorting
+- Jumping cursor position when editing paths
+- Issues with activation of "add torrent" dialogs on Wayland (again)
+- "Add torrent" and "Set location" dialogs being too wide when there are download directories with very long paths
+- Peers list not being updated correctly
+
 ## [2.9.1] - 2025-12-09
 ### Fixed
 - Changed maximum values of idle limits and speed limits settings to align them with Transmission limitations

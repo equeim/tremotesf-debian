@@ -177,7 +177,6 @@ namespace tremotesf {
 
         void renameTorrentFile(int torrentId, QString filePath, QString newName);
 
-        Coroutine<std::optional<qint64>> getDownloadDirFreeSpace();
         Coroutine<std::optional<qint64>> getFreeSpaceForPath(QString path);
 
         void shutdownServer();
@@ -215,6 +214,7 @@ namespace tremotesf {
         Coroutine<> getTorrentsPeers(QJsonArray ids);
         Coroutine<> renameTorrentFileImpl(int torrentId, QString filePath, QString newName);
         Coroutine<std::optional<qint64>> getDownloadDirFreeSpaceImpl();
+        Coroutine<std::optional<qint64>> getDownloadDirFreeSpaceLegacyMethod();
         Coroutine<std::optional<qint64>> getFreeSpaceForPathImpl(QString path);
         Coroutine<> shutdownServerImpl();
 

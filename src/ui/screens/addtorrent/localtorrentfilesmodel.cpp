@@ -6,65 +6,39 @@
 
 #include "coroutines/threadpool.h"
 #include "ui/itemmodels/torrentfilesmodelentry.h"
+#include "ui/itemmodels/torrentfilestreebuilder.h"
 #include "torrentfileparser.h"
 
 namespace tremotesf {
     namespace {
         struct CreateTreeResult {
-            std::shared_ptr<TorrentFilesModelDirectory> rootDirectory;
-            std::vector<TorrentFilesModelFile*> files;
+            std::unique_ptr<TorrentFilesModelEntry> rootEntry;
+            std::vector<TorrentFilesModelEntry*> files;
         };
 
         CreateTreeResult createTree(TorrentMetainfoFile torrentFile) {
-            auto rootDirectory = std::make_shared<TorrentFilesModelDirectory>();
-            std::vector<TorrentFilesModelFile*> files;
-
-            if (torrentFile.isSingleFile()) {
-                auto* file = rootDirectory->addFile(0, torrentFile.rootFileName, torrentFile.singleFileSize());
-                file->setWanted(true);
-                file->setPriority(TorrentFilesModelEntry::Priority::Normal);
-                file->setChanged(false);
-                files.push_back(file);
-            } else {
-                const auto torrentDirectoryName = torrentFile.rootFileName;
-
-                auto* torrentDirectory = rootDirectory->addDirectory(torrentDirectoryName);
-
-                auto torrentFiles = torrentFile.files();
-                files.reserve(torrentFiles.size());
-                int fileIndex = -1;
-                for (TorrentMetainfoFile::File file : torrentFiles) {
-                    ++fileIndex;
-
-                    TorrentFilesModelDirectory* currentDirectory = torrentDirectory;
-
-                    auto pathParts = file.path();
-
-                    int partIndex = -1;
-                    const int lastPartIndex = static_cast<int>(pathParts.size()) - 1;
-
-                    for (const QString& part : pathParts) {
-                        ++partIndex;
-                        if (partIndex == lastPartIndex) {
-                            auto* childFile = currentDirectory->addFile(fileIndex, part, file.size);
-                            childFile->setWanted(true);
-                            childFile->setPriority(TorrentFilesModelEntry::Priority::Normal);
-                            childFile->setChanged(false);
-                            files.push_back(childFile);
-                        } else {
-                            const auto& childrenHash = currentDirectory->childrenHash();
-                            const auto found = childrenHash.find(part);
-                            if (found != childrenHash.end()) {
-                                currentDirectory = static_cast<TorrentFilesModelDirectory*>(found->second);
-                            } else {
-                                currentDirectory = currentDirectory->addDirectory(part);
-                            }
-                        }
-                    }
-                }
+            if (torrentFile.isSingleFile() == 1) {
+                auto rootEntry = std::make_unique<TorrentFilesModelEntry>(TorrentFilesModelEntry::createFile(
+                    0,
+                    0,
+                    std::move(torrentFile.rootFileName),
+                    torrentFile.singleFileSize(),
+                    0,
+                    true,
+                    TorrentFilesModelEntry::Priority::Normal
+                ));
+                auto rootEntryPtr = rootEntry.get();
+                return {.rootEntry = std::move(rootEntry), .files = {rootEntryPtr}};
             }
 
-            return {.rootDirectory = std::move(rootDirectory), .files = std::move(files)};
+            auto files = torrentFile.files();
+            TorrentFilesTreeBuilder builder(files.size());
+            builder.initializeRootDirectory(std::move(torrentFile.rootFileName));
+            for (TorrentMetainfoFile::File file : files) {
+                builder.addFile(file.path(), false, file.size, 0, true, TorrentFilesModelEntry::Priority::Normal);
+            }
+            builder.calculateDirectoriesRecursively();
+            return {.rootEntry = std::move(builder.rootEntry), .files = std::move(builder.files)};
         }
     }
 
@@ -74,8 +48,8 @@ namespace tremotesf {
     Coroutine<> LocalTorrentFilesModel::load(TorrentMetainfoFile torrentFile) {
         beginResetModel();
         try {
-            auto [rootDirectory, files] = co_await runOnThreadPool(&createTree, std::move(torrentFile));
-            mRootDirectory = std::move(rootDirectory);
+            auto [rootEntry, files] = co_await runOnThreadPool(&createTree, std::move(torrentFile));
+            mRootEntry = std::move(rootEntry);
             mFiles = std::move(files);
             mLoaded = true;
             endResetModel();
@@ -89,9 +63,9 @@ namespace tremotesf {
 
     std::vector<int> LocalTorrentFilesModel::unwantedFiles() const {
         std::vector<int> files;
-        for (const TorrentFilesModelFile* file : mFiles) {
+        for (const TorrentFilesModelEntry* file : mFiles) {
             if (file->wantedState() == TorrentFilesModelEntry::WantedState::Unwanted) {
-                files.push_back(file->id());
+                files.push_back(file->fileId());
             }
         }
         return files;
@@ -99,9 +73,9 @@ namespace tremotesf {
 
     std::vector<int> LocalTorrentFilesModel::highPriorityFiles() const {
         std::vector<int> files;
-        for (const TorrentFilesModelFile* file : mFiles) {
+        for (const TorrentFilesModelEntry* file : mFiles) {
             if (file->priority() == TorrentFilesModelEntry::Priority::High) {
-                files.push_back(file->id());
+                files.push_back(file->fileId());
             }
         }
         return files;
@@ -109,9 +83,9 @@ namespace tremotesf {
 
     std::vector<int> LocalTorrentFilesModel::lowPriorityFiles() const {
         std::vector<int> files;
-        for (const TorrentFilesModelFile* file : mFiles) {
+        for (const TorrentFilesModelEntry* file : mFiles) {
             if (file->priority() == TorrentFilesModelEntry::Priority::Low) {
-                files.push_back(file->id());
+                files.push_back(file->fileId());
             }
         }
         return files;

@@ -5,9 +5,8 @@
 #ifndef TREMOTESF_TORRENTFILESMODELENTRY_H
 #define TREMOTESF_TORRENTFILESMODELENTRY_H
 
-#include <memory>
+#include <variant>
 #include <vector>
-#include <unordered_map>
 
 #include <QObject>
 #include <QIcon>
@@ -15,125 +14,123 @@
 #include "rpc/torrentfile.h"
 
 namespace tremotesf {
-    class TorrentFilesModelDirectory;
-
     class TorrentFilesModelEntry {
         Q_GADGET
+
     public:
-        enum class WantedState { Wanted, Unwanted, Mixed };
+        enum class WantedState : char { Wanted, Unwanted, Mixed };
         Q_ENUM(WantedState)
 
-        enum class Priority { Low, Normal, High, Mixed };
+        enum class Priority : char { Low, Normal, High, Mixed };
         Q_ENUM(Priority)
 
         static Priority fromFilePriority(TorrentFile::Priority priority);
         static TorrentFile::Priority toFilePriority(Priority priority);
 
-        TorrentFilesModelEntry() = default;
-        explicit TorrentFilesModelEntry(int row, TorrentFilesModelDirectory* parentDirectory, QString name);
-        virtual ~TorrentFilesModelEntry() = default;
-        Q_DISABLE_COPY_MOVE(TorrentFilesModelEntry)
+        inline int row() const { return mRow; }
 
-        int row() const;
-        TorrentFilesModelDirectory* parentDirectory() const;
+        inline TorrentFilesModelEntry* parentDirectory() const { return mParentDirectory; }
+        inline void setParentDirectory(TorrentFilesModelEntry* directory) { mParentDirectory = directory; }
 
-        QString name() const;
-        void setName(const QString& name);
+        inline QString name() const { return mName; }
+        inline void setName(const QString& name) { mName = name; }
 
         QString path() const;
 
-        virtual bool isDirectory() const = 0;
+        inline long long size() const { return mSize; }
+        void setSize(long long size) { mSize = size; }
 
-        virtual long long size() const = 0;
-        virtual long long completedSize() const = 0;
-        virtual double progress() const = 0;
+        inline long long completedSize() const { return mCompletedSize; }
+        inline double progress() const {
+            return mSize > 0 ? static_cast<double>(mCompletedSize) / static_cast<double>(mSize) : 0.0;
+        }
 
-        virtual WantedState wantedState() const = 0;
-        virtual void setWanted(bool wanted) = 0;
+        inline WantedState wantedState() const { return mWantedState; }
 
-        virtual Priority priority() const = 0;
+        bool setWanted(bool wanted);
+
+        inline Priority priority() const { return mPriority; }
         QString priorityString() const;
-        virtual void setPriority(Priority priority) = 0;
 
-        virtual QIcon icon() const = 0;
+        bool setPriority(Priority priority);
 
-        virtual bool isChanged() const = 0;
+        bool update(bool wanted, Priority priority, long long completedSize);
+        bool update(WantedState wantedState, Priority priority, long long completedSize);
+
+        QIcon icon() const;
+        void getFileIds(std::vector<int>& ids) const;
+
+        inline bool isDirectory() const { return std::holds_alternative<DirectoryData>(mFileOrDirectoryData); }
+
+        inline std::vector<TorrentFilesModelEntry>& children() {
+            return std::get<DirectoryData>(mFileOrDirectoryData).children;
+        }
+        inline const std::vector<TorrentFilesModelEntry>& children() const {
+            return std::get<DirectoryData>(mFileOrDirectoryData).children;
+        }
+
+        bool recalculateFromChildren();
+
+        inline int fileId() const { return std::get<FileData>(mFileOrDirectoryData).id; }
+
+        inline static TorrentFilesModelEntry createFile(
+            int id, int row, QString name, long long size, long long completedSize, bool wanted, Priority priority
+        ) {
+            return TorrentFilesModelEntry(
+                row,
+                std::move(name),
+                size,
+                completedSize,
+                wanted,
+                priority,
+                FileData{.id = id}
+            );
+        }
+
+        inline static TorrentFilesModelEntry createDirectory(int row, QString name) {
+            return TorrentFilesModelEntry(row, std::move(name), DirectoryData{});
+        }
 
     private:
-        int mRow = 0;
-        TorrentFilesModelDirectory* mParentDirectory = nullptr;
+        TorrentFilesModelEntry* mParentDirectory{};
         QString mName;
-    };
+        long long mSize{};
+        long long mCompletedSize{};
+        int mRow;
+        WantedState mWantedState{};
+        Priority mPriority{};
 
-    class TorrentFilesModelFile;
+        struct FileData {
+            mutable QIcon icon{};
+            mutable bool initializedIcon{};
+            int id;
+        };
 
-    class TorrentFilesModelDirectory final : public TorrentFilesModelEntry {
-    public:
-        TorrentFilesModelDirectory() = default;
-        explicit TorrentFilesModelDirectory(int row, TorrentFilesModelDirectory* parentDirectory, const QString& name);
+        struct DirectoryData {
+            std::vector<TorrentFilesModelEntry> children;
+        };
 
-        bool isDirectory() const override;
-        long long size() const override;
-        long long completedSize() const override;
-        double progress() const override;
-        WantedState wantedState() const override;
-        void setWanted(bool wanted) override;
-        Priority priority() const override;
-        void setPriority(Priority priority) override;
+        std::variant<FileData, DirectoryData> mFileOrDirectoryData;
 
-        const std::vector<std::unique_ptr<TorrentFilesModelEntry>>& children() const;
-        const std::unordered_map<QString, TorrentFilesModelEntry*>& childrenHash() const;
+        inline TorrentFilesModelEntry(
+            int row,
+            QString name,
+            long long size,
+            long long completedSize,
+            bool wanted,
+            Priority priority,
+            FileData data
+        )
+            : mName(std::move(name)),
+              mSize(size),
+              mCompletedSize(completedSize),
+              mRow(row),
+              mWantedState(wanted ? WantedState::Wanted : WantedState::Unwanted),
+              mPriority(priority),
+              mFileOrDirectoryData(std::move(data)) {}
 
-        TorrentFilesModelFile* addFile(int id, const QString& name, long long size);
-        TorrentFilesModelDirectory* addDirectory(const QString& name);
-
-        void clearChildren();
-        std::vector<int> childrenIds() const;
-
-        QIcon icon() const override;
-
-        bool isChanged() const override;
-
-    private:
-        void addChild(std::unique_ptr<TorrentFilesModelEntry>&& child);
-
-        std::vector<std::unique_ptr<TorrentFilesModelEntry>> mChildren;
-        std::unordered_map<QString, TorrentFilesModelEntry*> mChildrenHash;
-    };
-
-    class TorrentFilesModelFile final : public TorrentFilesModelEntry {
-    public:
-        explicit TorrentFilesModelFile(
-            int row, TorrentFilesModelDirectory* parentDirectory, int id, const QString& name, long long size
-        );
-
-        bool isDirectory() const override;
-        long long size() const override;
-        long long completedSize() const override;
-        double progress() const override;
-        WantedState wantedState() const override;
-        void setWanted(bool wanted) override;
-        Priority priority() const override;
-        void setPriority(Priority priority) override;
-        QIcon icon() const override;
-
-        bool isChanged() const override;
-        void setChanged(bool changed);
-
-        int id() const;
-        void setSize(long long size);
-        void setCompletedSize(long long completedSize);
-
-    private:
-        long long mSize;
-        long long mCompletedSize;
-        WantedState mWantedState;
-        Priority mPriority;
-        mutable QIcon mIcon;
-        int mId;
-        mutable bool mInitializedIcon;
-
-        bool mChanged;
+        inline TorrentFilesModelEntry(int row, QString name, DirectoryData data)
+            : mName(std::move(name)), mRow(row), mFileOrDirectoryData(std::move(data)) {}
     };
 }
 
