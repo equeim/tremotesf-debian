@@ -43,7 +43,8 @@ namespace tremotesf {
         const auto* const torrent = mRpc->torrents().at(static_cast<size_t>(index.row())).get();
         switch (role) {
         case Qt::DecorationRole:
-            if (static_cast<Column>(index.column()) == Column::Name) {
+            switch (static_cast<Column>(index.column())) {
+            case Column::Name: {
                 using namespace desktoputils;
                 using enum desktoputils::StatusIcon;
 
@@ -70,6 +71,21 @@ namespace tremotesf {
                 case TorrentData::Status::QueuedForChecking:
                     return statusIcon(Checking);
                 }
+                break;
+            }
+            case Column::Priority: {
+                using namespace desktoputils;
+                switch (torrent->data().bandwidthPriority) {
+                case TorrentData::Priority::High:
+                    return priorityIcon(Priority::High);
+                case TorrentData::Priority::Normal:
+                    return priorityIcon(Priority::Normal);
+                case TorrentData::Priority::Low:
+                    return priorityIcon(Priority::Low);
+                }
+            }
+            default:
+                break;
             }
             break;
         case Qt::DisplayRole:
@@ -324,7 +340,7 @@ namespace tremotesf {
             return qApp->translate("tremotesf", "Leechers");
         case Column::PeersSendingToUs:
             //: Torrents list column name, number of peers that we are downloading from
-            return qApp->translate("tremotesf", "Downloading to peers");
+            return qApp->translate("tremotesf", "Downloading from peers");
         case Column::PeersGettingFromUs:
             //: Torrents list column name, number of peers that we are uploading to
             return qApp->translate("tremotesf", "Uploading to peers");

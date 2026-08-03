@@ -8,8 +8,9 @@
 #include <QTest>
 #include <QSettings>
 
-#include "servers.h"
 #include "pathutils.h"
+#include "servers.h"
+#include "target_os.h"
 #include "log/log.h"
 
 using namespace Qt::StringLiterals;
@@ -241,6 +242,32 @@ namespace tremotesf {
                          return {"/remote"_L1, "/remote/hmm"_L1, "/remote/hmm"_L1};
                      }
                  }()}
+            );
+        }
+
+        void Case4() {
+            check(
+                {.mountedLocalDirectories = {"smb://host/foo"},
+                 .mountedRemoteDirectoriesWhenServerIsUnix = {"/foo"_L1},
+                 .mountedRemoteDirectoriesWhenServerIsWindows = {"C:/foo"_L1},
+
+                 .localPathsToCheck =
+                     {
+                         "smb://host/foo"_L1,
+                         "smb://host/foo/"_L1,
+                         "smb://host/foo/hmm"_L1,
+                         "smb://host/foo/hmm/"_L1,
+                     },
+                 .expectedRemotePathsWhenServerIsUnix = {"/foo"_L1, "/foo"_L1, "/foo/hmm"_L1, "/foo/hmm"_L1},
+                 .expectedRemotePathsWhenServerIsWindows = {"C:/foo"_L1, "C:/foo"_L1, "C:/foo/hmm"_L1, "C:/foo/hmm"_L1},
+
+                 .remotePathsToCheckWhenServerIsUnix = {"/foo"_L1, "/foo/hmm"_L1, "/foo/hmm/"_L1},
+                 .remotePathsToCheckWhenServerIsWindows = {"C:/foo"_L1, "C:/foo/hmm"_L1, "C:/foo/hmm/"_L1},
+                 .expectedLocalPaths = {
+                     "smb://host/foo"_L1,
+                     "smb://host/foo/hmm"_L1,
+                     "smb://host/foo/hmm"_L1,
+                 }}
             );
         }
 

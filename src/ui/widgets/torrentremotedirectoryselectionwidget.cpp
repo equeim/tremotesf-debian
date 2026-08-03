@@ -36,11 +36,6 @@ namespace tremotesf {
         servers->setCurrentServerLastDownloadDirectory(mPath);
     }
 
-    void TorrentDownloadDirectoryDirectorySelectionWidgetViewModel::updatePathImpl(QString path, QString displayPath) {
-        RemoteDirectorySelectionWidgetViewModel::updatePathImpl(std::move(path), std::move(displayPath));
-        updateInitialComboBoxItems();
-    }
-
     std::vector<TorrentDownloadDirectoryDirectorySelectionWidgetViewModel::ComboBoxItem>
     TorrentDownloadDirectoryDirectorySelectionWidgetViewModel::createInitialComboBoxItems() const {
         QStringList directories = Servers::instance()->currentServerLastDownloadDirectories(mRpc->serverSettings());
@@ -91,6 +86,7 @@ namespace tremotesf {
         const auto comboBox = new QComboBox();
         comboBox->setEditable(true);
         comboBox->setInsertPolicy(QComboBox::NoInsert);
+        comboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         new ComboBoxDeleteKeyEventFilter(comboBox);
         return comboBox;
     }
@@ -119,9 +115,15 @@ namespace tremotesf {
 
         QObject::connect(comboBox, &QComboBox::activated, this, [=](int index) {
             if (index != -1) {
-                viewModel->onComboBoxItemSelected(comboBox->itemData(index).toString(), comboBox->itemText(index));
+                viewModel->updatePathProgrammatically(comboBox->itemData(index).toString(), comboBox->itemText(index));
             }
         });
+    }
+
+    void TorrentDownloadDirectoryDirectorySelectionWidget::resetPath(QString path) {
+        RemoteDirectorySelectionWidget::resetPath(std::move(path));
+        qobject_cast<TorrentDownloadDirectoryDirectorySelectionWidgetViewModel*>(mViewModel)
+            ->updateInitialComboBoxItems();
     }
 
     void TorrentDownloadDirectoryDirectorySelectionWidget::saveDirectories() {

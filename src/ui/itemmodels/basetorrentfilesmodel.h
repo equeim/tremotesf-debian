@@ -5,6 +5,7 @@
 #ifndef TREMOTESF_BASETORRENTFILESMODEL_H
 #define TREMOTESF_BASETORRENTFILESMODEL_H
 
+#include <functional>
 #include <memory>
 #include <vector>
 #include <QAbstractItemModel>
@@ -31,18 +32,22 @@ namespace tremotesf {
         QModelIndex parent(const QModelIndex& child) const override;
         int rowCount(const QModelIndex& parent = {}) const override;
 
-        virtual void setFileWanted(const QModelIndex& index, bool wanted);
         virtual void setFilesWanted(const QModelIndexList& indexes, bool wanted);
-        virtual void setFilePriority(const QModelIndex& index, TorrentFilesModelEntry::Priority priority);
         virtual void setFilesPriority(const QModelIndexList& indexes, TorrentFilesModelEntry::Priority priority);
 
         virtual void renameFile(const QModelIndex& index, const QString& newName) = 0;
         void fileRenamed(TorrentFilesModelEntry* entry, const QString& newName);
 
-    protected:
-        void updateDirectoryChildren(const QModelIndex& parent = QModelIndex());
+        Column fromColumnNumber(int column) const;
+        int columnNumber(Column column) const;
 
-        std::shared_ptr<TorrentFilesModelDirectory> mRootDirectory;
+    protected:
+        void updateFiles(
+            std::span<const int> changedFiles, std::function<void(size_t, TorrentFilesModelEntry*)>&& updateFile
+        );
+
+        std::unique_ptr<TorrentFilesModelEntry> mRootEntry{};
+        std::vector<TorrentFilesModelEntry*> mFiles{};
 
     private:
         const std::vector<Column> mColumns;

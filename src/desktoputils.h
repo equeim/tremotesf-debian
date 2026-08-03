@@ -26,6 +26,9 @@ namespace tremotesf::desktoputils {
     };
     const QIcon& statusIcon(StatusIcon icon);
 
+    enum class Priority { High, Normal, Low };
+    const QIcon& priorityIcon(Priority priority);
+
     const QIcon& standardFileIcon();
     const QIcon& standardDirIcon();
 
